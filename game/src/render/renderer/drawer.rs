@@ -80,7 +80,7 @@ impl<'frame> Drawer<'frame> {
     }
 
     /// Returns sub drawer for the first pass
-    pub fn first_pass(&mut self) -> FirstPassDrawer {
+    pub fn first_pass(&mut self) -> FirstPassDrawer<'_> {
         let mut render_pass = self.encoder.as_mut().unwrap().scoped_render_pass(
             "first_pass",
             self.renderer.device,

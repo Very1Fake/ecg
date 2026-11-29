@@ -45,6 +45,8 @@ pub struct Renderer {
     render_mode: RenderMode,
     resolution: U32x2,
     is_minimized: bool,
+    // Whether GPU timings are supported or not
+    pub timings: bool,
 
     // Textures
     depth_texture: Texture,
@@ -123,14 +125,17 @@ impl Renderer {
         let (device, queue) = runtime.block_on(adapter.request_device(
             &DeviceDescriptor {
                 label: Some("GraphicDevice"),
-                features: (adapter.features() | GpuProfiler::ALL_WGPU_TIMER_FEATURES)
-                    - Features::MAPPABLE_PRIMARY_BUFFERS,
+                features: adapter.features() - Features::MAPPABLE_PRIMARY_BUFFERS,
                 // TODO: Decide wether to support WASM target or not
                 limits: adapter.limits(),
             },
             None,
         ))?;
 
+        // Making timings optional resolves issue with Apple GPUs on MacOS
+        let timings = device
+            .features()
+            .contains(GpuProfiler::ALL_WGPU_TIMER_FEATURES);
         device.on_uncaptured_error(move |err| {
             error!("{err}");
             panic!("wgpu fatal error:\n{:?}\n{:?}", err, info);
@@ -179,6 +184,7 @@ impl Renderer {
             render_mode,
             resolution: U32x2::new(size.width, size.height),
             is_minimized: false,
+            timings,
 
             depth_texture,
 
@@ -310,7 +316,7 @@ impl Renderer {
         Ok(Some(Drawer::new(encoder, self, texture, globals)))
     }
 
-    pub fn timings(&self) -> Vec<ProfileResult> {
+    pub fn timings(&self) -> Vec<ProfileResult<'_>> {
         let mut vec = Vec::new();
 
         fn recursive_map<'a>(

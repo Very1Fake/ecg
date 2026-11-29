@@ -204,18 +204,22 @@ impl DebugOverlayState {
             .open(&mut self.gpu_stats_opened)
             .resizable(false)
             .show(ctx, |ui| {
-                ui.label(format!("wgpu Backend: {}", renderer.graphics_backend(),));
-                ui.collapsing("Timings", |ui| {
-                    renderer.timings().iter().for_each(|timing| {
-                        ui.label(format!(
-                            "{0:1$}{2}: {3:.3}ms",
-                            ' ',
-                            timing.0 as usize + 1,
-                            timing.1,
-                            timing.2 * 1000.0
-                        ));
+                ui.label(format!("wgpu Backend: {}", renderer.graphics_backend()));
+                if renderer.timings {
+                    ui.collapsing("Timings", |ui| {
+                        renderer.timings().iter().for_each(|timing| {
+                            ui.label(format!(
+                                "{0:1$}{2}: {3:.3}ms",
+                                ' ',
+                                timing.0 as usize + 1,
+                                timing.1,
+                                timing.2 * 1000.0
+                            ));
+                        });
                     });
-                });
+                } else {
+                    ui.label("Timings: not supported");
+                }
                 ui.collapsing("Buffers", |ui| {
                     let (terrain_vertices, terrain_indices) = chunk_manager.terrain.values().fold(
                         (0, 0),
