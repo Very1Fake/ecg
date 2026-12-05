@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
-    sync::mpsc::{channel, Receiver, Sender},
+    sync::mpsc::{Receiver, Sender, channel},
 };
 
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
 };
 use common::{
     block::Block,
-    coord::{BlockCoord, ChunkId, GlobalCoord, GlobalUnit, CHUNK_CUBE, CHUNK_SIZE},
+    coord::{BlockCoord, CHUNK_CUBE, CHUNK_SIZE, ChunkId, GlobalCoord, GlobalUnit},
 };
 use common_log::{prof, span};
 use noise::{NoiseFn, Perlin};

@@ -1,9 +1,9 @@
 use common_log::span;
 use tracing::debug;
 use wgpu::{
-    AddressMode, CompareFunction, Device, Extent3d, FilterMode, Sampler, SamplerDescriptor,
-    SurfaceConfiguration, Texture as WTexture, TextureDescriptor, TextureDimension, TextureFormat,
-    TextureUsages, TextureView, TextureViewDescriptor,
+    AddressMode, CompareFunction, Device, Extent3d, FilterMode, MipmapFilterMode, Sampler,
+    SamplerDescriptor, SurfaceConfiguration, Texture as WTexture, TextureDescriptor,
+    TextureDimension, TextureFormat, TextureUsages, TextureView, TextureViewDescriptor,
 };
 
 /// Represents image that has been uploaded to the GPU
@@ -36,6 +36,7 @@ impl Texture {
             dimension: TextureDimension::D2,
             format: Self::DEPTH_FORMAT,
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
         });
 
         let view = texture.create_view(&TextureViewDescriptor::default());
@@ -48,11 +49,11 @@ impl Texture {
             address_mode_w: AddressMode::ClampToEdge,
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
-            mipmap_filter: FilterMode::Nearest,
-            lod_min_clamp: -100.0,
+            mipmap_filter: MipmapFilterMode::Nearest,
+            lod_min_clamp: 0.0,
             lod_max_clamp: 100.0,
             compare: Some(CompareFunction::LessEqual),
-            anisotropy_clamp: None,
+            anisotropy_clamp: 1,
             border_color: None,
         });
 

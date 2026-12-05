@@ -1,8 +1,8 @@
 use bytemuck::cast_slice;
 use common::direction::Direction;
 use wgpu::{
-    util::{BufferInitDescriptor, DeviceExt},
     Buffer, BufferUsages, Device, IndexFormat,
+    util::{BufferInitDescriptor, DeviceExt},
 };
 
 use crate::{

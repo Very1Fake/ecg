@@ -1,21 +1,17 @@
+use thiserror::Error;
+use winit::error::EventLoopError;
+
 use crate::{bootstrap::BootstrapError, render::error::RenderError};
 
-#[derive(Debug)]
-pub enum Error {
+#[derive(Error, Debug)]
+pub enum AppError {
     /// Error related to bootstrapping
-    BootstrapError(BootstrapError),
-    /// Error re
-    RenderError(RenderError),
-}
-
-impl From<BootstrapError> for Error {
-    fn from(err: BootstrapError) -> Self {
-        Self::BootstrapError(err)
-    }
-}
-
-impl From<RenderError> for Error {
-    fn from(err: RenderError) -> Self {
-        Self::RenderError(err)
-    }
+    #[error(transparent)]
+    BootstrapError(#[from] BootstrapError),
+    /// Error related to rendering
+    #[error(transparent)]
+    RenderError(#[from] RenderError),
+    /// Error related to active event loop
+    #[error(transparent)]
+    EventLoopError(#[from] EventLoopError),
 }

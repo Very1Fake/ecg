@@ -1,7 +1,7 @@
 use core::mem::size_of;
 
 use bytemuck::{Pod, Zeroable};
-use wgpu::{vertex_attr_array, BufferAddress, VertexAttribute, VertexBufferLayout, VertexStepMode};
+use wgpu::{BufferAddress, VertexAttribute, VertexBufferLayout, VertexStepMode, vertex_attr_array};
 
 use crate::{
     render::buffer::Bufferable,

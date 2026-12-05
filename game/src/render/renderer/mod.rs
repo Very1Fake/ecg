@@ -1,14 +1,17 @@
+use std::sync::Arc;
+
 use bytemuck::Pod;
 use common_log::span;
 use tokio::runtime::Runtime;
 use tracing::{error, info, warn};
 use wgpu::{
-    Backends, CommandEncoderDescriptor, CompositeAlphaMode, Device, DeviceDescriptor, Features,
-    Instance, PowerPreference, Queue, RequestAdapterOptions, Surface, SurfaceConfiguration,
-    SurfaceError, TextureUsages,
+    CommandEncoderDescriptor, CompositeAlphaMode, CurrentSurfaceTexture, Device, DeviceDescriptor,
+    ExperimentalFeatures, Features, Instance, InstanceDescriptor, MemoryHints, PowerPreference,
+    PresentMode, Queue, RequestAdapterOptions, Surface, SurfaceColorSpace, SurfaceConfiguration,
+    SurfaceTarget, TextureUsages, Trace,
 };
-use wgpu_profiler::{GpuProfiler, GpuTimerScopeResult};
-use winit::window::Window;
+use wgpu_profiler::{GpuProfiler, GpuProfilerSettings, GpuTimerQueryResult};
+use winit::dpi::PhysicalSize;
 
 use crate::{
     render::{renderer::layouts::Layouts, texture::Texture},
@@ -20,7 +23,6 @@ use super::{
     error::RenderError,
     pipelines::GlobalsBindGroup,
     shader::ShaderModules,
-    RenderMode,
 };
 
 use {drawer::Drawer, pipelines::Pipelines};
@@ -38,11 +40,11 @@ pub struct Renderer {
     // wgpu related
     pub device: Device,
     pub queue: Queue,
-    surface: Surface,
+    surface: Surface<'static>,
     pub config: SurfaceConfiguration,
 
     // Inner state
-    render_mode: RenderMode,
+    vsync: bool,
     resolution: U32x2,
     is_minimized: bool,
     // Whether GPU timings are supported or not
@@ -57,11 +59,10 @@ pub struct Renderer {
     pipelines: Pipelines,
 
     profiler: GpuProfiler,
-    profiler_history: Vec<GpuTimerScopeResult>,
+    profiler_history: Vec<GpuTimerQueryResult>,
 
-    // Shaders
     #[cfg(feature = "debug_overlay")]
-    egui_render_pass: egui_wgpu_backend::RenderPass,
+    egui: egui_wgpu::Renderer,
 
     /// Backend API. Used for debug purposes
     graphics_backend: String,
@@ -69,45 +70,26 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new(
-        window: &Window,
-        render_mode: RenderMode,
+        target: SurfaceTarget<'static>,
+        size: PhysicalSize<u32>,
         runtime: &Runtime,
     ) -> Result<Self, RenderError> {
-        let size = window.inner_size();
-        // TODO: Parse backend from env
-        let backend = Backends::PRIMARY;
-
         // Create new API instance (Primary APIs: Vulkan, DX12, Metal)
-        let instance = Instance::new(backend);
-        // Unsafe, because we use raw window handle between winit and wgpu
-        let surface = unsafe { instance.create_surface(window) };
-
-        let adapters = instance
-            .enumerate_adapters(backend)
-            .enumerate()
-            .collect::<Vec<_>>();
-
-        adapters.iter().for_each(|(id, adapter)| {
-            let info = adapter.get_info();
-            info!(
-                ?info.name,
-                ?info.vendor,
-                ?info.backend,
-                ?info.device,
-                ?info.device_type,
-                "Graphic device #{id}"
-            );
-        });
+        let instance = Instance::new(InstanceDescriptor::new_without_display_handle_from_env());
+        let surface = match instance.create_surface(target) {
+            Ok(s) => s,
+            Err(err) => panic!("Failed to create window surface:\n{err}"),
+        };
 
         // Request handle to physical graphical adapter
         // TODO: Parse adapter from env
-        let adapter = runtime
-            .block_on(instance.request_adapter(&RequestAdapterOptions {
-                power_preference: PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-            }))
-            .ok_or(RenderError::AdapterNotFound)?;
+        let adapter = runtime.block_on(instance.request_adapter(&RequestAdapterOptions {
+            power_preference: PowerPreference::HighPerformance,
+            compatible_surface: Some(&surface),
+            force_fallback_adapter: false,
+            // NOTE: Enable if ever ported to browsers
+            apply_limit_buckets: false,
+        }))?;
 
         let info = adapter.get_info();
         info!(
@@ -122,34 +104,39 @@ impl Renderer {
 
         // device: connection to graphic device
         // queue: commands buffer
-        let (device, queue) = runtime.block_on(adapter.request_device(
-            &DeviceDescriptor {
-                label: Some("GraphicDevice"),
-                features: adapter.features() - Features::MAPPABLE_PRIMARY_BUFFERS,
-                // TODO: Decide wether to support WASM target or not
-                limits: adapter.limits(),
-            },
-            None,
-        ))?;
+        let (device, queue) = runtime.block_on(adapter.request_device(&DeviceDescriptor {
+            label: Some("GraphicDevice"),
+            required_features: adapter.features()
+                - Features::MAPPABLE_PRIMARY_BUFFERS
+                - Features::all_experimental_mask(),
+            // TODO: Decide wether to support WASM target or not
+            required_limits: adapter.limits(),
+            experimental_features: ExperimentalFeatures::disabled(),
+            memory_hints: MemoryHints::Performance,
+            trace: Trace::Off,
+        }))?;
 
         // Making timings optional resolves issue with Apple GPUs on MacOS
         let timings = device
             .features()
             .contains(GpuProfiler::ALL_WGPU_TIMER_FEATURES);
-        device.on_uncaptured_error(move |err| {
+        device.on_uncaptured_error(Arc::new(move |err| {
             error!("{err}");
             panic!("wgpu fatal error:\n{:?}\n{:?}", err, info);
-        });
+        }));
 
-        let surface_format = *surface
-            .get_supported_formats(&adapter)
+        let caps = surface.get_capabilities(&adapter);
+        let format = *caps
+            .formats
             .get(0)
             .ok_or(RenderError::NoCompatibleSurfaceFormat)?;
-        info!("Using {surface_format:?} as surface format");
+
+        info!("Using {format:?} as surface format");
 
         let config = SurfaceConfiguration {
             usage: TextureUsages::RENDER_ATTACHMENT,
-            format: surface_format,
+            format,
+            color_space: SurfaceColorSpace::Auto,
             width: size.width,
             height: size.height,
             // Rendering mode
@@ -158,8 +145,10 @@ impl Renderer {
             // - RelaxedFifo: Adaptive Sync (AMD on Vulkan)
             // - Mailbox: GSync (DX11/12 or NVIDIA on Vulkan)
             // TODO: Add support for switching modes in game settings
-            present_mode: render_mode.present_mode,
+            present_mode: PresentMode::AutoVsync,
+            desired_maximum_frame_latency: 1,
             alpha_mode: CompositeAlphaMode::Auto,
+            view_formats: vec![],
         };
         surface.configure(&device, &config);
 
@@ -169,11 +158,27 @@ impl Renderer {
         let layouts = Layouts::new(&device);
         let pipelines = Pipelines::create(&device, &layouts, &shaders, &config);
 
-        #[cfg(feature = "debug_overlay")]
-        let egui_render_pass =
-            egui_wgpu_backend::RenderPass::new(&device, wgpu::TextureFormat::Bgra8UnormSrgb, 1);
+        let profiler = GpuProfiler::new(
+            &device,
+            GpuProfilerSettings {
+                enable_timer_queries: timings,
+                // TODO: Bind to a new debugging feature to disable all debugging
+                enable_debug_groups: true,
+                max_num_pending_frames: 4,
+            },
+        )
+        .expect("Failed to create GPU profiler");
 
-        let profiler = GpuProfiler::new(4, queue.get_timestamp_period(), device.features());
+        #[cfg(feature = "debug_overlay")]
+        let egui = egui_wgpu::Renderer::new(
+            &device,
+            format,
+            egui_wgpu::RendererOptions {
+                msaa_samples: 1,
+                depth_stencil_format: Some(Texture::DEPTH_FORMAT),
+                ..Default::default()
+            },
+        );
 
         Ok(Self {
             device,
@@ -181,7 +186,7 @@ impl Renderer {
             surface,
             config,
 
-            render_mode,
+            vsync: true,
             resolution: U32x2::new(size.width, size.height),
             is_minimized: false,
             timings,
@@ -196,7 +201,7 @@ impl Renderer {
             profiler_history: Vec::new(),
 
             #[cfg(feature = "debug_overlay")]
-            egui_render_pass,
+            egui,
 
             graphics_backend,
         })
@@ -261,12 +266,16 @@ impl Renderer {
         }
     }
 
-    /// Change `Renderer` configuration
-    pub fn set_render_mode(&mut self, render_mode: RenderMode) {
-        if self.render_mode != render_mode {
-            self.render_mode = render_mode;
+    /// Change present mode
+    pub fn set_vsync(&mut self, enable: bool) {
+        if self.vsync != enable {
+            self.vsync = enable;
 
-            self.config.present_mode = self.render_mode.present_mode;
+            self.config.present_mode = if self.vsync {
+                PresentMode::AutoVsync
+            } else {
+                PresentMode::AutoNoVsync
+            };
 
             self.on_resize(self.resolution);
         }
@@ -285,8 +294,12 @@ impl Renderer {
             return Ok(None);
         }
 
+        // TODO: Offload to ticker thread
         // Try to save the latest profiling results
-        if let Some(profile_results) = self.profiler.process_finished_frame() {
+        if let Some(profile_results) = self
+            .profiler
+            .process_finished_frame(self.queue.get_timestamp_period())
+        {
             self.profiler_history = profile_results;
         }
 
@@ -299,21 +312,30 @@ impl Renderer {
 
         // The current frame texture to draw
         let texture = match self.surface.get_current_texture() {
-            Ok(tex) => tex,
+            CurrentSurfaceTexture::Success(tex) => tex,
             // If surface lost or outdated, try to recover it by reconfiguring
-            Err(err @ (SurfaceError::Lost | SurfaceError::Outdated)) => {
-                warn!("{} Recreating surface (frame will be missed)", err);
+            CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Suboptimal(_) => {
+                warn!("Recreating surface (frame will be missed)");
                 self.on_resize(self.resolution);
                 return Ok(None);
             }
-            Err(SurfaceError::Timeout) => {
-                // This will be resolved on the next frame
+            // This will be resolved on the next frame
+            CurrentSurfaceTexture::Occluded | CurrentSurfaceTexture::Timeout => {
                 return Ok(None);
             }
-            Err(err) => return Err(err.into()),
+            CurrentSurfaceTexture::Validation => {
+                error!("Validation occurred while acquiring surface texture for a new frame");
+                return Err(RenderError::SurfaceTextureValidation);
+            }
+            // TODO: Hook to `device_lost_callback` and try to recreate the surface
+            // if device itself was not lost
+            CurrentSurfaceTexture::Lost => {
+                error!("Validation occurred while acquiring surface texture for a new frame");
+                return Err(RenderError::SurfaceLost);
+            }
         };
 
-        Ok(Some(Drawer::new(encoder, self, texture, globals)))
+        Ok(Some(Drawer::new(self, encoder, texture, globals)))
     }
 
     pub fn timings(&self) -> Vec<ProfileResult<'_>> {
@@ -321,13 +343,20 @@ impl Renderer {
 
         fn recursive_map<'a>(
             vec: &mut Vec<ProfileResult<'a>>,
-            scope: &'a GpuTimerScopeResult,
+            scope: &'a GpuTimerQueryResult,
             level: u8,
         ) {
-            vec.push((level, &scope.label, scope.time.end - scope.time.start));
+            vec.push((
+                level,
+                &scope.label,
+                scope
+                    .time
+                    .clone()
+                    .map_or_default(|time| time.end - time.start),
+            ));
 
             scope
-                .nested_scopes
+                .nested_queries
                 .iter()
                 .for_each(|scope| recursive_map(vec, scope, level + 1));
         }

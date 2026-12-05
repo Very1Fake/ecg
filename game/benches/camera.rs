@@ -1,6 +1,6 @@
 use std::f32::consts::FRAC_PI_2;
 
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{Criterion, criterion_group, criterion_main};
 
 use ecg_game::types::{F32x2, F32x3, Mat4};
 

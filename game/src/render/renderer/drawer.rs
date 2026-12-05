@@ -1,46 +1,47 @@
 use std::iter::once;
 
+#[cfg(feature = "debug_overlay")]
+use wgpu::SurfaceConfiguration;
 use wgpu::{
     Color, CommandEncoder, Device, IndexFormat, LoadOp, Operations, Queue, RenderPass,
-    RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor,
+    RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor, StoreOp,
     SurfaceTexture, TextureView, TextureViewDescriptor,
 };
-use wgpu_profiler::scope::{ManualOwningScope, OwningScope, Scope};
+use wgpu_profiler::{GpuProfiler, OwningScope, Scope};
 
+#[cfg(feature = "debug_overlay")]
+use crate::egui::OverlayOutput;
 use crate::render::buffer::{Buffer, DynamicBuffer};
 use crate::render::pipelines::GlobalsBindGroup;
 
 use crate::render::primitives::instance::RawInstance;
-use crate::render::{model::Model, primitives::vertex::Vertex, texture::Texture};
+use crate::render::texture::Texture;
+use crate::render::{model::Model, primitives::vertex::Vertex};
 use crate::scene::chunk::TerrainChunk;
 
-use super::pipelines::Pipelines;
 use super::Renderer;
+use super::pipelines::Pipelines;
 
 #[cfg(feature = "debug_overlay")]
-use {
-    egui::FullOutput,
-    egui_wgpu_backend::{BackendError, ScreenDescriptor},
-    egui_winit_platform::Platform,
-    wgpu::SurfaceConfiguration,
-};
+use egui_wgpu::ScreenDescriptor;
 
 struct RendererBorrow<'frame> {
     device: &'frame Device,
     queue: &'frame Queue,
     pipelines: &'frame Pipelines,
     depth_texture: &'frame Texture,
+    profiler: &'frame mut GpuProfiler,
     #[cfg(feature = "debug_overlay")]
-    surface_config: &'frame SurfaceConfiguration,
+    egui: &'frame mut egui_wgpu::Renderer,
     #[cfg(feature = "debug_overlay")]
-    egui_render_pass: &'frame mut egui_wgpu_backend::RenderPass,
+    config: &'frame SurfaceConfiguration,
 }
 
 /// Used to draw on current frame.
 ///
 /// Draw calls will be submitted when the object is dropped.
 pub struct Drawer<'frame> {
-    encoder: Option<ManualOwningScope<'frame, CommandEncoder>>,
+    encoder: Option<CommandEncoder>,
     renderer: RendererBorrow<'frame>,
     output_texture: Option<SurfaceTexture>,
     output_view: TextureView,
@@ -49,17 +50,14 @@ pub struct Drawer<'frame> {
 
 impl<'frame> Drawer<'frame> {
     pub fn new(
-        encoder: CommandEncoder,
         renderer: &'frame mut Renderer,
+        encoder: CommandEncoder,
         output_texture: SurfaceTexture,
         globals: &'frame GlobalsBindGroup,
     ) -> Self {
         let output_view = output_texture
             .texture
             .create_view(&TextureViewDescriptor::default());
-
-        let encoder =
-            ManualOwningScope::start("frame", &mut renderer.profiler, encoder, &renderer.device);
 
         Self {
             encoder: Some(encoder),
@@ -68,10 +66,11 @@ impl<'frame> Drawer<'frame> {
                 queue: &renderer.queue,
                 pipelines: &renderer.pipelines,
                 depth_texture: &renderer.depth_texture,
+                profiler: &mut renderer.profiler,
                 #[cfg(feature = "debug_overlay")]
-                surface_config: &renderer.config,
+                egui: &mut renderer.egui,
                 #[cfg(feature = "debug_overlay")]
-                egui_render_pass: &mut renderer.egui_render_pass,
+                config: &renderer.config,
             },
             output_texture: Some(output_texture),
             output_view,
@@ -80,15 +79,16 @@ impl<'frame> Drawer<'frame> {
     }
 
     /// Returns sub drawer for the first pass
-    pub fn first_pass(&mut self) -> FirstPassDrawer<'_> {
-        let mut render_pass = self.encoder.as_mut().unwrap().scoped_render_pass(
-            "first_pass",
-            self.renderer.device,
-            &RenderPassDescriptor {
+    pub fn first_pass<'a>(&'a mut self) -> FirstPassDrawer<'a> {
+        let encoder = self.encoder.as_mut().unwrap();
+        let mut render_pass = self.renderer.profiler.owning_scope(
+            "FirstPass",
+            encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("FirstPass"),
                 // Where to we draw colors
                 color_attachments: &[Some(RenderPassColorAttachment {
                     view: &self.output_view,
+                    depth_slice: None,
                     resolve_target: None,
                     ops: Operations {
                         // Where to pick the previous frame.
@@ -101,25 +101,27 @@ impl<'frame> Drawer<'frame> {
                             a: 1.0,
                         }),
                         // Write results to texture
-                        store: true,
+                        store: StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                     view: &self.renderer.depth_texture.view,
                     depth_ops: Some(Operations {
                         load: LoadOp::Clear(1.0),
-                        store: true,
+                        store: StoreOp::Store,
                     }),
                     stencil_ops: None,
                 }),
-            },
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            }),
         );
 
         render_pass.set_bind_group(0, &self.globals.inner, &[]);
 
         FirstPassDrawer {
             render_pass,
-            renderer: &self.renderer,
             pipelines: self.renderer.pipelines,
         }
     }
@@ -129,73 +131,85 @@ impl<'frame> Drawer<'frame> {
     #[cfg(feature = "debug_overlay")]
     pub fn draw_overlay(
         &mut self,
-        platform: &mut Platform,
-        scale_factor: f32,
-    ) -> Result<(), BackendError> {
+        OverlayOutput {
+            mesh,
+            mut textures_delta,
+            pixels_per_point,
+        }: OverlayOutput,
+    ) {
         common_log::span!(_guard, "DrawOverlay", "Draw::Overlay");
         // Finalize frame
         // FIX: Fixes cursor flickering, but cursor icons won't change
-
-        let FullOutput {
-            textures_delta,
-            shapes,
-            ..
-        } = platform.end_frame(None);
-
-        // Tesselate shapes
-        let paint_jobs = platform.context().tessellate(shapes);
-
+        let encoder = self.encoder.as_mut().unwrap();
         let screen_descriptor = &ScreenDescriptor {
-            physical_width: self.renderer.surface_config.width,
-            physical_height: self.renderer.surface_config.height,
-            scale_factor,
+            size_in_pixels: [self.renderer.config.width, self.renderer.config.height],
+            pixels_per_point,
         };
 
-        // Send textures and update buffers
-        self.renderer.egui_render_pass.add_textures(
-            self.renderer.device,
-            self.renderer.queue,
-            &textures_delta,
-        )?;
-        self.renderer.egui_render_pass.update_buffers(
-            self.renderer.device,
-            self.renderer.queue,
-            &paint_jobs,
+        // Apply delta
+        for (id, deltas) in textures_delta.set.drain() {
+            for delta in deltas {
+                self.renderer.egui.update_texture(
+                    &self.renderer.device,
+                    &self.renderer.queue,
+                    id,
+                    &delta,
+                );
+            }
+        }
+        for id in textures_delta.free.drain() {
+            self.renderer.egui.free_texture(&id);
+        }
+
+        self.renderer.egui.update_buffers(
+            &self.renderer.device,
+            &self.renderer.queue,
+            encoder,
+            &mesh,
             screen_descriptor,
         );
 
+        let pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.output_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: LoadOp::Load,
+                    store: StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            label: Some("EguiRenderPass"),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
         // Record all commands to encoder
-        self.renderer.egui_render_pass.execute(
-            self.encoder.as_mut().unwrap(),
-            &self.output_view,
-            &paint_jobs,
-            screen_descriptor,
-            None,
-        )?;
-
-        // Cleanup egui textures
         self.renderer
-            .egui_render_pass
-            .remove_textures(textures_delta)?;
-
-        Ok(())
+            .egui
+            .render(&mut pass.forget_lifetime(), &mesh, screen_descriptor);
     }
 }
 
 impl<'frame> Drop for Drawer<'frame> {
     fn drop(&mut self) {
-        let encoder = self.encoder.take().unwrap();
-
-        let (mut encoder, profiler) = encoder.end_scope();
-        profiler.resolve_queries(&mut encoder);
+        let mut encoder = self.encoder.take().unwrap();
+        self.renderer.profiler.resolve_queries(&mut encoder);
 
         // Submit render operations
         self.renderer.queue.submit(once(encoder.finish()));
 
         // Show rendered frame
-        self.output_texture.take().unwrap().present();
+        self.renderer
+            .queue
+            .present(self.output_texture.take().unwrap());
 
-        profiler.end_frame().expect("GPU Profiler error!");
+        self.renderer
+            .profiler
+            .end_frame()
+            .expect("GPU Profiler error!");
     }
 }
 
@@ -204,14 +218,13 @@ impl<'frame> Drop for Drawer<'frame> {
 #[must_use]
 pub struct FirstPassDrawer<'pass> {
     render_pass: OwningScope<'pass, RenderPass<'pass>>,
-    renderer: &'pass RendererBorrow<'pass>,
     pipelines: &'pass Pipelines,
 }
 
 impl<'pass> FirstPassDrawer<'pass> {
     /// Draw debug pyramid
     pub fn draw_pyramid(&mut self, vertices: &'pass Buffer<Vertex>, indices: &'pass Buffer<u16>) {
-        let mut render_pass = self.render_pass.scope("pyramid", self.renderer.device);
+        let mut render_pass = self.render_pass.scope("pyramid");
 
         render_pass.set_pipeline(&self.pipelines.terrain.inner);
         render_pass.set_vertex_buffer(0, vertices.buffer.slice(..));
@@ -221,7 +234,7 @@ impl<'pass> FirstPassDrawer<'pass> {
 
     /// Returns TerrainDrawer
     pub fn terrain_drawer(&mut self) -> TerrainDrawer<'_, 'pass> {
-        let mut render_pass = self.render_pass.scope("terrain", self.renderer.device);
+        let mut render_pass = self.render_pass.scope("terrain");
 
         render_pass.set_pipeline(&self.pipelines.terrain.inner);
 
@@ -234,7 +247,7 @@ impl<'pass> FirstPassDrawer<'pass> {
         model: &'pass T,
         instances: &'pass DynamicBuffer<RawInstance>,
     ) {
-        let mut render_pass = self.render_pass.scope("figure", self.renderer.device);
+        let mut render_pass = self.render_pass.scope("figure");
 
         let (index_buffer, count) = model.get_indices();
 

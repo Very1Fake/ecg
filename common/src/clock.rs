@@ -39,7 +39,7 @@ impl Clock {
     }
 
     pub fn stats(&self) -> ClockStats {
-        self.stats.clone()
+        self.stats
     }
 
     pub fn tps_to_duration(tps: u32) -> Duration {
@@ -93,7 +93,7 @@ impl Clock {
 }
 
 // TODO: Add percentiles (50, 90, 95, 99)
-#[derive(Clone)]
+#[derive(Copy, Clone)]
 pub struct ClockStats {
     /// Total clock duration
     pub total: Duration,

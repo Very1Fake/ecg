@@ -7,7 +7,7 @@ use common::{
     direction::Direction,
 };
 use common_log::prof;
-use rand::{thread_rng, Rng};
+use rand::{RngExt, rng};
 
 use super::primitives::vertex::Vertex;
 
@@ -27,7 +27,7 @@ impl TerrainMesh {
     pub fn build(coord: ChunkCoord, blocks: &[Block]) -> Self {
         prof!("TerrainMesh::build");
 
-        let mut rng = thread_rng();
+        let mut rng = rng();
         let mut vertices = Vec::new();
         let mut indices = Vec::new();
         let mut index: u32 = 0;
@@ -56,9 +56,9 @@ impl TerrainMesh {
             })
             .for_each(|(block, faces)| {
                 let mut color = block.color();
-                color.x = rng.gen_range(color.x - 0.05..=color.x + 0.05);
-                color.y = rng.gen_range(color.y - 0.05..=color.y + 0.05);
-                color.z = rng.gen_range(color.z - 0.05..=color.z + 0.05);
+                color.x = rng.random_range(color.x - 0.05..=color.x + 0.05);
+                color.y = rng.random_range(color.y - 0.05..=color.y + 0.05);
+                color.z = rng.random_range(color.z - 0.05..=color.z + 0.05);
 
                 let mut block_vertices = faces
                     .into_iter()

@@ -1,8 +1,8 @@
 use common::{
     block::Block,
-    coord::{ChunkCoord, CHUNK_CUBE, CHUNK_SIZE, CHUNK_SQUARE},
+    coord::{CHUNK_CUBE, CHUNK_SIZE, CHUNK_SQUARE, ChunkCoord},
 };
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{Criterion, criterion_group, criterion_main};
 
 use ecg_game::{render::mesh::TerrainMesh, types::F32x3};
 

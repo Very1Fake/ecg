@@ -4,10 +4,8 @@ use common_log::span;
 use tracing::debug;
 use winit::{
     dpi::PhysicalSize,
-    event::{
-        DeviceEvent, ElementState, ModifiersState, MouseButton, MouseScrollDelta, ScanCode,
-        VirtualKeyCode, WindowEvent,
-    },
+    event::{DeviceEvent, ElementState, Modifiers, MouseButton, MouseScrollDelta, WindowEvent},
+    keyboard::{KeyCode, ModifiersKeyState, PhysicalKey},
     window::Fullscreen,
 };
 
@@ -18,9 +16,8 @@ use super::Window;
 /// Represents input from keyboard and mouse
 #[derive(Clone, Copy, Debug)]
 pub enum Input {
-    Key(VirtualKeyCode),
+    Key(KeyCode),
     Mouse(MouseButton),
-    ScanCode(ScanCode),
 }
 
 /// Represents incoming events
@@ -39,7 +36,7 @@ pub enum Event {
     Zoom(f32, bool),
     // TODO: Add GameInput and keybindings
     /// A keyboard button has been pressed/released
-    Input(Input, ElementState, ModifiersState),
+    Input(Input, ElementState, Modifiers),
     /// The window is (un)focused
     Focused(bool),
 }
@@ -60,26 +57,34 @@ impl Window {
                 self.events.push(Event::Focused(focused))
             }
             WindowEvent::KeyboardInput {
-                input,
+                event,
                 is_synthetic,
                 ..
             } => {
-                match input.virtual_keycode {
-                    // Ignore synthetic Tab presses from alt-tabbing
-                    Some(VirtualKeyCode::Tab) if is_synthetic => {}
-                    // Ignore synthetic Alt-F4
-                    Some(VirtualKeyCode::F4) if self.modifiers.alt() => {}
-                    Some(VirtualKeyCode::F11) if matches!(input.state, ElementState::Released) => {
-                        self.toggle_fullscreen = true
-                    }
-                    virtual_keycode => self.events.push(Event::Input(
-                        match virtual_keycode {
-                            Some(key) => Input::Key(key),
-                            None => Input::ScanCode(input.scancode),
-                        },
-                        input.state,
-                        self.modifiers,
-                    )),
+                match event.physical_key {
+                    PhysicalKey::Code(code) => match code {
+                        // Ignore synthetic Tab presses from alt-tabbing
+                        KeyCode::Tab if is_synthetic => {}
+                        // Ignore synthetic Alt-F4
+                        KeyCode::F4
+                            if matches!(
+                                self.modifiers.lalt_state(),
+                                ModifiersKeyState::Pressed
+                            ) || matches!(
+                                self.modifiers.ralt_state(),
+                                ModifiersKeyState::Pressed
+                            ) => {}
+                        KeyCode::F11 if matches!(event.state, ElementState::Released) => {
+                            self.toggle_fullscreen = true
+                        }
+                        _ => self.events.push(Event::Input(
+                            Input::Key(code),
+                            event.state,
+                            self.modifiers,
+                        )),
+                    },
+                    // All keybinds were done to identifiable keycodes
+                    PhysicalKey::Unidentified(_) => {}
                 };
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers,

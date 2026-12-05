@@ -2,12 +2,17 @@ use std::time::Duration;
 
 use common::{
     block::Block,
-    coord::{ChunkId, CHUNK_SQUARE},
+    coord::{CHUNK_SQUARE, ChunkId},
 };
 use common_log::span;
+use tokio::runtime::Runtime;
 use wgpu::BufferUsages;
-use winit::event::{ElementState, VirtualKeyCode};
+#[cfg(feature = "debug_overlay")]
+use winit::keyboard::ModifiersKeyState;
+use winit::{event::ElementState, keyboard::KeyCode};
 
+#[cfg(feature = "debug_overlay")]
+use crate::egui::DebugOverlay;
 use crate::{
     render::{
         buffer::{Buffer, DynamicBuffer},
@@ -21,10 +26,9 @@ use crate::{
     scene::chunk::LogicChunk,
     types::{F32x3, Rotation},
     window::{
-        event::{Event, Input},
         Window,
+        event::{Event, Input},
     },
-    Game,
 };
 
 use self::{
@@ -138,8 +142,16 @@ impl Scene {
     }
 
     // FIX: Make `Settings` to pass overlay toggles
+    // TODO: Decouple ticking and drawing into separate threads
     /// Update scene state. Return `false` if should close the game
-    pub fn tick(&mut self, game: &mut Game, events: Vec<Event>, tick_dur: Duration) -> bool {
+    pub fn tick(
+        &mut self,
+        window: &mut Window,
+        runtime: &Runtime,
+        #[cfg(feature = "debug_overlay")] overlay: &mut DebugOverlay,
+        events: Vec<Event>,
+        tick_dur: Duration,
+    ) -> bool {
         span!(_guard, "tick", "Scene::tick");
 
         let mut exit = false;
@@ -153,18 +165,19 @@ impl Scene {
             Event::Zoom(delta, true) => self.camera.zoom(delta),
             Event::Input(Input::Key(key), state, modifiers) => {
                 match key {
-                    VirtualKeyCode::Escape => exit = true,
-                    VirtualKeyCode::P if matches!(state, ElementState::Released) => {
+                    KeyCode::Escape => exit = true,
+                    KeyCode::KeyP if matches!(state, ElementState::Released) => {
                         self.toggle_cursor_grub()
                     }
                     #[cfg(feature = "debug_overlay")]
-                    VirtualKeyCode::F3
-                        if matches!(state, ElementState::Released) && modifiers.shift() =>
+                    KeyCode::F3
+                        if matches!(state, ElementState::Released)
+                            && matches!(modifiers.lshift_state(), ModifiersKeyState::Pressed) =>
                     {
-                        game.overlay.toggle_top_bar();
+                        overlay.toggle_top_bar();
                     }
                     #[cfg(feature = "debug_overlay")]
-                    VirtualKeyCode::F3 if matches!(state, ElementState::Released) => {
+                    KeyCode::F3 if matches!(state, ElementState::Released) => {
                         self.show_overlay = !self.show_overlay
                     }
                     _ => {}
@@ -178,36 +191,28 @@ impl Scene {
             _ => {}
         });
 
-        // Update debug overlay
-        #[cfg(feature = "debug_overlay")]
-        game.overlay.update(crate::egui::DebugPayload {
-            clock_stats: game.clock.stats(),
-            scene: self,
-            renderer: game.window.renderer_mut(),
-        });
-
         // Update camera
         self.camera.update(tick_dur);
         self.camera_controller
             .move_camera(&mut self.camera, tick_dur);
-        game.window.renderer().update_consts(
+        window.renderer().update_consts(
             &self.model.globals,
             &[Globals::new(self.camera.proj_mat(), self.camera.view_mat())],
         );
 
         self.chunk_manager
-            .maintain(&game.window.renderer().device, &game.runtime, &self.camera);
+            .maintain(&window.renderer().device, &runtime, &self.camera);
 
         // Update voxel position
         if matches!(self.camera.mode, CameraMode::ThirdPerson) {
             self.voxel_instance.position = self.camera.pos;
-            game.window.renderer().update_dynamic_buffer(
+            window.renderer().update_dynamic_buffer(
                 &self.voxel_instance_buffer,
                 &[self.voxel_instance.as_raw()],
             );
         }
 
-        game.window.grab_cursor(self.force_cursor_grub);
+        window.grab_cursor(self.force_cursor_grub);
 
         exit
     }

@@ -1,27 +1,22 @@
 use thiserror::Error;
-use wgpu::{RequestDeviceError, SurfaceError};
+use wgpu::{RequestAdapterError, RequestDeviceError};
+use winit::error::{EventLoopError, OsError};
 
 /// Represents one of renderer errors
 #[derive(Error, Debug)]
 pub enum RenderError {
+    #[error("Failed to initialize event loop: {0}")]
+    EventLoop(#[from] EventLoopError),
+    #[error("Failed to create a window: {0}")]
+    CreateWindow(OsError),
     #[error("Failed to request a device: {0}")]
-    RequestDeviceError(RequestDeviceError),
-    #[error("Supported adapters not found")]
-    AdapterNotFound,
+    RequestDeviceError(#[from] RequestDeviceError),
+    #[error("Supported adapters not found: {0}")]
+    AdapterNotFound(#[from] RequestAdapterError),
     #[error("Compatible surface format not found")]
     NoCompatibleSurfaceFormat,
-    #[error("Surface error: {0}")]
-    SurfaceError(SurfaceError),
-}
-
-impl From<RequestDeviceError> for RenderError {
-    fn from(err: RequestDeviceError) -> Self {
-        Self::RequestDeviceError(err)
-    }
-}
-
-impl From<SurfaceError> for RenderError {
-    fn from(err: SurfaceError) -> Self {
-        Self::SurfaceError(err)
-    }
+    #[error("Validation error while aquiring new surface texture")]
+    SurfaceTextureValidation,
+    #[error("Surface were lost")]
+    SurfaceLost,
 }

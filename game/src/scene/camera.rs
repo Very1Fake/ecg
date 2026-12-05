@@ -4,7 +4,7 @@ use std::{
 };
 
 use common_log::prof;
-use winit::event::{ElementState, VirtualKeyCode};
+use winit::{event::ElementState, keyboard::KeyCode};
 
 use crate::types::{F32x2, F32x3, Mat4, Rad};
 
@@ -256,7 +256,7 @@ impl CameraController {
     }
 
     /// Processes input from keyboard
-    pub fn virtual_key(&mut self, key: VirtualKeyCode, state: ElementState) {
+    pub fn virtual_key(&mut self, key: KeyCode, state: ElementState) {
         let force = if matches!(state, ElementState::Pressed) {
             1.0
         } else {
@@ -265,17 +265,17 @@ impl CameraController {
 
         match key {
             // Move forward
-            VirtualKeyCode::W | VirtualKeyCode::Up => self.forward = force,
+            KeyCode::KeyW | KeyCode::ArrowUp => self.forward = force,
             // Move left
-            VirtualKeyCode::A | VirtualKeyCode::Left => self.left = force,
+            KeyCode::KeyA | KeyCode::ArrowLeft => self.left = force,
             // Move backward
-            VirtualKeyCode::S | VirtualKeyCode::Down => self.backward = force,
+            KeyCode::KeyS | KeyCode::ArrowDown => self.backward = force,
             // Move right
-            VirtualKeyCode::D | VirtualKeyCode::Right => self.right = force,
+            KeyCode::KeyD | KeyCode::ArrowRight => self.right = force,
             // Move up
-            VirtualKeyCode::Space => self.up = force,
+            KeyCode::Space => self.up = force,
             // Move down
-            VirtualKeyCode::LShift => self.down = force,
+            KeyCode::ShiftLeft => self.down = force,
             // Skip other keys
             _ => {}
         }

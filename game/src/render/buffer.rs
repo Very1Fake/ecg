@@ -1,9 +1,9 @@
 use std::{marker::PhantomData, mem::size_of, ops::Deref};
 
-use bytemuck::{cast_slice, Pod};
+use bytemuck::{Pod, cast_slice};
 use wgpu::{
-    util::{BufferInitDescriptor, DeviceExt},
     BufferDescriptor, BufferUsages, Device, Queue,
+    util::{BufferInitDescriptor, DeviceExt},
 };
 
 pub trait Bufferable {

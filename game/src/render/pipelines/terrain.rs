@@ -1,9 +1,9 @@
 use common_log::span;
 use wgpu::{
     BlendState, ColorTargetState, ColorWrites, CompareFunction, DepthBiasState, DepthStencilState,
-    Device, Face, FragmentState, FrontFace, MultisampleState, PipelineLayoutDescriptor,
-    PolygonMode, PrimitiveState, PrimitiveTopology, RenderPipeline, RenderPipelineDescriptor,
-    ShaderModule, StencilState, SurfaceConfiguration, VertexState,
+    Device, Face, FragmentState, FrontFace, MultisampleState, PipelineCompilationOptions,
+    PipelineLayoutDescriptor, PolygonMode, PrimitiveState, PrimitiveTopology, RenderPipeline,
+    RenderPipelineDescriptor, ShaderModule, StencilState, SurfaceConfiguration, VertexState,
 };
 
 use crate::render::{primitives::vertex::Vertex, texture::Texture};
@@ -25,8 +25,8 @@ impl TerrainPipeline {
 
         let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("PipelineLayout: Terrain"),
-            bind_group_layouts: &[&globals_layout.globals],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&globals_layout.globals)],
+            immediate_size: 0,
         });
 
         Self {
@@ -36,8 +36,9 @@ impl TerrainPipeline {
                 // Vertex shader entry point
                 vertex: VertexState {
                     module: shader,
-                    entry_point: "vs_main",
-                    buffers: &[Vertex::LAYOUT],
+                    entry_point: Some("vs_main"),
+                    compilation_options: PipelineCompilationOptions::default(),
+                    buffers: &[Some(Vertex::LAYOUT)],
                 },
                 // Properties of pipeline at primitives assembly and rasterization
                 primitive: PrimitiveState {
@@ -55,8 +56,8 @@ impl TerrainPipeline {
                 // No depth yet
                 depth_stencil: Some(DepthStencilState {
                     format: Texture::DEPTH_FORMAT,
-                    depth_write_enabled: true,
-                    depth_compare: CompareFunction::Less,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::Less),
                     stencil: StencilState::default(),
                     bias: DepthBiasState::default(),
                 }),
@@ -69,7 +70,8 @@ impl TerrainPipeline {
                 },
                 fragment: Some(FragmentState {
                     module: shader,
-                    entry_point: "fs_main",
+                    entry_point: Some("fs_main"),
+                    compilation_options: PipelineCompilationOptions::default(),
                     // Color output formats. Just set to surface format
                     targets: &[Some(ColorTargetState {
                         format: config.format,
@@ -77,7 +79,8 @@ impl TerrainPipeline {
                         write_mask: ColorWrites::ALL,
                     })],
                 }),
-                multiview: None,
+                multiview_mask: None,
+                cache: None,
             }),
         }
     }
