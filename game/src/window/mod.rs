@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use tokio::runtime::Runtime;
-use tracing::{error, warn};
+use tracing::error;
 use wgpu::SurfaceTarget;
 use winit::{
     dpi::{LogicalSize, PhysicalSize},
@@ -92,18 +92,15 @@ impl Window {
         self.cursor_grabbed
     }
 
+    // TODO: Call only when state changes
     /// Grab cursor and make it invisible
     pub fn grab_cursor(&mut self, grab: bool) {
         self.cursor_grabbed = grab;
 
         if grab {
             self.inner
-                .set_cursor_grab(CursorGrabMode::Confined)
-                .or_else(|_| {
-                    warn!("Failed to grab cursor. Retrying in 'Locked' mode");
-                    self.inner.set_cursor_grab(CursorGrabMode::Locked)
-                })
-                .unwrap_or_else(|_| error!("Failed to grab cursor in both modes"));
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .unwrap_or_else(|_| error!("Failed to grab cursor"));
         } else {
             self.inner
                 .set_cursor_grab(CursorGrabMode::None)
