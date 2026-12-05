@@ -148,7 +148,11 @@ impl Renderer {
             present_mode: PresentMode::AutoVsync,
             desired_maximum_frame_latency: 1,
             alpha_mode: CompositeAlphaMode::Auto,
-            view_formats: vec![],
+            view_formats: if format.is_srgb() {
+                vec![format.remove_srgb_suffix()]
+            } else {
+                Vec::new()
+            },
         };
         surface.configure(&device, &config);
 
@@ -175,7 +179,7 @@ impl Renderer {
             format,
             egui_wgpu::RendererOptions {
                 msaa_samples: 1,
-                depth_stencil_format: Some(Texture::DEPTH_FORMAT),
+                depth_stencil_format: None,
                 ..Default::default()
             },
         );
