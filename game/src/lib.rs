@@ -25,6 +25,11 @@ use crate::egui::DebugOverlay;
 use crate::{scene::Scene, window::Window};
 
 // TODO: Add Scene manager
+// TODO: Split Game into logic parts: Client and Server with a shared interface
+// TODO: Decompose Client into:
+// - Drawer (window and graphics, sits on main thread)
+// - Sidecar (does parallel tasks)
+// - Client (talks to the server and update client-local state)
 
 /// Game instance
 pub struct Game {
@@ -215,6 +220,8 @@ impl ApplicationHandler for Game {
             WindowEvent::RedrawRequested => {
                 self.event_span.take();
                 self.tick(event_loop);
+                #[cfg(feature = "tracy")]
+                tracy_client::frame_mark();
             }
             event => {
                 // SAFETY: window is always Some on `window_event()` call
