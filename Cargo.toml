@@ -3,6 +3,15 @@ members = ["game", "common", "common/log"]
 resolver = "2"
 
 [workspace.dependencies]
+
+# Debugging
+tracy-client = { version = "0.19", features = ["context-switch-tracing", "ondemand"] }
+
+# Logging
+
+tracing = "0.1"
+
+# Math
 glam = { version = "0.22", features = ["bytemuck", "fast-math"] }
 
 [profile.final]

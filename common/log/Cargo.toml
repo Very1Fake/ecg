@@ -7,5 +7,11 @@ edition = "2021"
 tracy = ["tracy-client"]
 
 [dependencies]
-tracing = { version = "0.1", default-features = false }
-tracy-client = { version = "0.19", optional = true }
+
+# Workspace dependencies
+
+## Logging
+tracing = { workspace = true }
+
+## Debugging
+tracy-client = { workspace = true, optional = true }

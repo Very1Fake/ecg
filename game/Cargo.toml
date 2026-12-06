@@ -21,7 +21,6 @@ lazy_static = "1.4"
 glam.workspace = true
 thiserror = "2.0"
 tokio = { version = "1.54", features = ["rt-multi-thread"] }
-tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 wgpu = "30.0"
 winit = "0.30"
@@ -33,11 +32,20 @@ noise = "0.9"
 rand = "0.10"
 
 wgpu-profiler = "0.28"
-tracy-client = { version = "0.19", optional = true }
 
 egui = { version = "0.38", features = ["default_fonts"], optional = true }
 egui-winit = { version = "0.38", optional = true }
 egui-wgpu = { version = "0.38", optional = true }
+
+# Workspace dependencies
+
+## Debugging
+
+tracy-client = { workspace = true, optional = true }
+
+## Logging
+
+tracing.workspace = true
 
 [dev-dependencies]
 criterion = "0.4"
