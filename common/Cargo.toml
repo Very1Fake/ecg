@@ -7,4 +7,4 @@ edition = "2021"
 common-base = { package = "ecg-common-log", path = "log" }
 
 glam.workspace = true
-spin_sleep = "1.1"
+spin_sleep = "1.3"
