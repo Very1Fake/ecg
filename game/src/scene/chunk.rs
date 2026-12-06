@@ -41,13 +41,14 @@ impl ChunkManager {
     // Limits
     pub const MIN_DRAW_DISTANCE: u16 = 2;
     pub const MAX_DRAW_DISTANCE: u16 = 256;
+    pub const DEFAULT_DRAW_DISTANCE: u16 = 6;
 
     pub fn new() -> Self {
         let (mesh_builder_tx, mesh_builder_rx) = channel();
         let (chunk_gen_tx, chunk_gen_rx) = channel();
 
         Self {
-            draw_distance: Self::MIN_DRAW_DISTANCE,
+            draw_distance: Self::DEFAULT_DRAW_DISTANCE,
 
             mesh_builder_rx,
             mesh_builder_tx,
