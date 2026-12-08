@@ -15,6 +15,7 @@ pub mod egui;
 pub mod error;
 pub mod render;
 pub mod scene;
+pub mod settings;
 pub mod types;
 pub mod utils;
 pub mod window;
@@ -22,7 +23,7 @@ pub mod window;
 #[cfg(feature = "debug_overlay")]
 use crate::egui::DebugOverlay;
 
-use crate::{scene::Scene, window::Window};
+use crate::{scene::Scene, settings::Settings, window::Window};
 
 // TODO: Add Scene manager
 // TODO: Split Game into logic parts: Client and Server with a shared interface
@@ -31,11 +32,17 @@ use crate::{scene::Scene, window::Window};
 // - Sidecar (does parallel tasks)
 // - Client (talks to the server and update client-local state)
 
+pub struct SharedGameState {
+    pub runtime: Runtime,
+    pub settings: Settings,
+    pub clock: Clock,
+}
+
 /// Game instance
 pub struct Game {
     pub window: Option<Window>,
-    pub runtime: Runtime,
-    pub clock: Clock,
+
+    state: SharedGameState,
 
     // TODO: PlayStates
     pub scene: Option<Scene>,
@@ -48,18 +55,22 @@ pub struct Game {
 }
 
 impl Game {
-    pub const BACKGROUND_FPS: u32 = 30;
-
     pub fn new(runtime: Runtime) -> Self {
         // Logging span
         span!(_guard, "GameInit");
 
         info!("Creating new game instance");
 
+        let settings = Settings::new();
+        let clock = Clock::new(settings.background_fps);
+
         Self {
             window: None,
-            runtime,
-            clock: Clock::new(Clock::tps_to_duration(Self::BACKGROUND_FPS)),
+            state: SharedGameState {
+                settings,
+                runtime,
+                clock,
+            },
             scene: None,
             event_span: None,
             #[cfg(feature = "debug_overlay")]
@@ -89,11 +100,10 @@ impl Game {
             span!(_guard, "StateTick");
             exit = scene.tick(
                 window,
-                &self.runtime,
+                &self.state,
                 #[cfg(feature = "debug_overlay")]
                 overlay,
                 events,
-                self.clock.duration(),
             );
         }
 
@@ -101,7 +111,7 @@ impl Game {
         #[cfg(feature = "debug_overlay")]
         let overlay_output = scene.show_overlay.then(|| {
             overlay.draw(crate::egui::DebugPayload {
-                clock_stats: self.clock.stats(),
+                game: &mut self.state,
                 scene,
                 renderer: window.renderer_mut(),
             })
@@ -135,17 +145,17 @@ impl Game {
         // Wait for next frame
         if !exit {
             span!(_guard, "Sleep");
-            let max_fps = scene.fps;
+            let max_fps = self.state.settings.fps;
 
             // Lower target frame time when the game window is not focused
-            self.clock.target = Clock::tps_to_duration(if window.focused {
+            self.state.clock.target = Clock::pace_to_duration(if window.focused {
                 max_fps
             } else {
-                max_fps.min(Self::BACKGROUND_FPS)
+                max_fps.min(self.state.settings.background_fps)
             });
 
             // Sleep remaining time
-            self.clock.tick();
+            self.state.clock.tick();
 
             window.inner.request_redraw();
 
@@ -163,7 +173,7 @@ impl ApplicationHandler for Game {
             return;
         }
 
-        let mut window = match Window::new(event_loop, &self.runtime) {
+        let mut window = match Window::new(event_loop, &self.state.runtime) {
             Ok(window) => window,
             Err(err) => {
                 error!(?err, "Failed to create a game window");
@@ -202,7 +212,7 @@ impl ApplicationHandler for Game {
         _: winit::event::DeviceId,
         event: winit::event::DeviceEvent,
     ) {
-        // Ignore device events if window is not intialized
+        // Ignore device events if window is not initialized
         if let Some(window) = &mut self.window {
             span!(_guard, "DeviceEvent");
             window.handle_device_event(event);

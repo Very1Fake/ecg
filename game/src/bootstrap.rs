@@ -2,7 +2,7 @@ use std::{env::var, str::FromStr};
 
 use thiserror::Error;
 use tracing::metadata::LevelFilter;
-use tracing_subscriber::{fmt::fmt, EnvFilter};
+use tracing_subscriber::{EnvFilter, fmt::fmt};
 
 #[derive(Error, Debug)]
 pub enum BootstrapError {

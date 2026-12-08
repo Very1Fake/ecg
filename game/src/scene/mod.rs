@@ -1,11 +1,8 @@
-use std::time::Duration;
-
 use common::{
     block::Block,
     coord::{CHUNK_SQUARE, ChunkId},
 };
 use common_log::span;
-use tokio::runtime::Runtime;
 use wgpu::BufferUsages;
 #[cfg(feature = "debug_overlay")]
 use winit::keyboard::ModifiersKeyState;
@@ -14,6 +11,7 @@ use winit::{event::ElementState, keyboard::KeyCode};
 #[cfg(feature = "debug_overlay")]
 use crate::egui::DebugOverlay;
 use crate::{
+    SharedGameState,
     render::{
         buffer::{Buffer, DynamicBuffer},
         pipelines::{GlobalModel, Globals, GlobalsBindGroup},
@@ -62,9 +60,6 @@ pub struct Scene {
     pub voxel_instance: Instance,
     pub voxel_instance_buffer: DynamicBuffer<RawInstance>,
 
-    // TODO: Store in settings
-    pub fps: u32,
-
     // UI
     force_cursor_grub: bool,
 
@@ -73,10 +68,6 @@ pub struct Scene {
 }
 
 impl Scene {
-    pub const FPS_MIN: u32 = 10;
-    pub const FPS_DEFAULT: u32 = 60;
-    pub const FPS_MAX: u32 = 360;
-
     /// Create new `Scene`
     pub fn new(window: &mut Window) -> Self {
         span!(_guard, "new", "Scene::new");
@@ -127,8 +118,6 @@ impl Scene {
             voxel_instance,
             voxel_instance_buffer,
 
-            fps: Scene::FPS_DEFAULT,
-
             force_cursor_grub: true,
 
             #[cfg(feature = "debug_overlay")]
@@ -147,10 +136,9 @@ impl Scene {
     pub fn tick(
         &mut self,
         window: &mut Window,
-        runtime: &Runtime,
+        game: &SharedGameState,
         #[cfg(feature = "debug_overlay")] overlay: &mut DebugOverlay,
         events: Vec<Event>,
-        tick_dur: Duration,
     ) -> bool {
         span!(_guard, "tick", "Scene::tick");
 
@@ -192,6 +180,7 @@ impl Scene {
         });
 
         // Update camera
+        let tick_dur = game.clock.duration();
         self.camera.update(tick_dur);
         self.camera_controller
             .move_camera(&mut self.camera, tick_dur);
@@ -201,7 +190,7 @@ impl Scene {
         );
 
         self.chunk_manager
-            .maintain(&window.renderer().device, &runtime, &self.camera);
+            .maintain(&window.renderer().device, &game.runtime, &self.camera);
 
         // Update voxel position
         if matches!(self.camera.mode, CameraMode::ThirdPerson) {

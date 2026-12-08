@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use common::{
     block::{Block, BlockRepr},
-    clock::ClockStats,
     coord::{CHUNK_CUBE, ChunkId, GlobalCoord},
 };
 use egui::{
@@ -18,12 +17,14 @@ use winit::{
 };
 
 use crate::{
+    SharedGameState,
     render::renderer::Renderer,
     scene::{
         Scene,
         camera::{Camera, CameraMode},
         chunk::ChunkManager,
     },
+    settings::Settings,
 };
 
 // TODO: Make it an independent UI wrapper
@@ -114,7 +115,7 @@ impl DebugOverlay {
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 pub struct DebugPayload<'a> {
-    pub clock_stats: ClockStats,
+    pub game: &'a mut SharedGameState,
     pub scene: &'a mut Scene,
     pub renderer: &'a mut Renderer,
 }
@@ -171,12 +172,13 @@ impl DebugOverlayState {
     /// Draws UI for EGUI overlay
     pub fn draw<'a>(&mut self, payload: &'a mut DebugPayload) -> impl FnMut(&mut Ui) {
         let DebugPayload {
-            clock_stats,
+            game: SharedGameState {
+                settings, clock, ..
+            },
             scene:
                 Scene {
                     camera,
                     chunk_manager,
-                    fps,
                     ..
                 },
             renderer,
@@ -220,8 +222,8 @@ impl DebugOverlayState {
                         ui.separator();
                         ui.label(format!(
                             "FPS: {:.1} ({}ms)",
-                            clock_stats.avg_tps,
-                            clock_stats.avg_tick_dur.as_millis(),
+                            clock.stats().avg_tps,
+                            clock.stats().avg_tick_dur.as_millis(),
                         ));
                     })
                 });
@@ -274,11 +276,21 @@ impl DebugOverlayState {
                             ui.checkbox(&mut self.graphics_tweaks.vsync, "VSync");
                             ui.end_row();
 
-                            ui.label("FPS Cap");
+                            ui.label("Target FPS");
                             ui.add(
                                 Slider::new(
                                     &mut self.graphics_tweaks.fps,
-                                    Scene::FPS_MIN..=Scene::FPS_MAX,
+                                    Settings::FPS_MIN..=Settings::FPS_MAX,
+                                )
+                                .integer(),
+                            );
+                            ui.end_row();
+
+                            ui.label("Background FPS");
+                            ui.add(
+                                Slider::new(
+                                    &mut self.graphics_tweaks.background_fps,
+                                    Settings::FPS_MIN..=Settings::FPS_MAX,
                                 )
                                 .integer(),
                             );
@@ -291,7 +303,8 @@ impl DebugOverlayState {
                         }
                         if ui.button("Apply").clicked() {
                             renderer.set_vsync(self.graphics_tweaks.vsync);
-                            *fps = self.graphics_tweaks.fps;
+                            settings.fps = self.graphics_tweaks.fps;
+                            settings.background_fps = self.graphics_tweaks.background_fps;
                         }
                     });
                 });
@@ -596,14 +609,17 @@ impl DebugOverlayState {
 }
 
 pub struct GraphicsTweaks {
-    fps: u32,
+    fps: u16,
+    background_fps: u16,
+    // TODO: Move to settings
     vsync: bool,
 }
 
 impl GraphicsTweaks {
     pub const fn new() -> Self {
         Self {
-            fps: Scene::FPS_DEFAULT,
+            fps: Settings::DEFAULT_FPS,
+            background_fps: Settings::BACKGROUND_FPS,
             vsync: true,
         }
     }

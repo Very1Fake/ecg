@@ -6,7 +6,7 @@ use std::{
 use common_base::span;
 use spin_sleep::sleep;
 
-/// Clock tries to keep tick a constant time
+/// Clock tries to tick at a constant rate
 pub struct Clock {
     /// Target tick duration
     pub target: Duration,
@@ -27,7 +27,10 @@ pub struct Clock {
 impl Clock {
     pub const HISTORY_LENGTH: usize = 100;
 
-    pub fn new(target: Duration) -> Self {
+    /// Create a new clock from a target pace (in fractions of a second)
+    pub fn new(pace: u16) -> Self {
+        let target = Self::pace_to_duration(pace);
+
         Self {
             target,
             last: Instant::now(),
@@ -42,8 +45,8 @@ impl Clock {
         self.stats
     }
 
-    pub fn tps_to_duration(tps: u32) -> Duration {
-        Duration::from_secs_f64(1.0 / tps as f64)
+    pub fn pace_to_duration(pace: u16) -> Duration {
+        Duration::from_secs_f64(1.0 / pace as f64)
     }
 
     /// Get last tick duration
