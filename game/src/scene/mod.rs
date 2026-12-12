@@ -2,14 +2,17 @@ use common::{
     block::Block,
     coord::{CHUNK_SQUARE, ChunkId},
 };
-use common_log::span;
+use common_log::{prof, span};
 use wgpu::BufferUsages;
 #[cfg(feature = "debug_overlay")]
 use winit::keyboard::ModifiersKeyState;
-use winit::{event::ElementState, keyboard::KeyCode};
+use winit::{
+    event::{ElementState, WindowEvent},
+    keyboard::KeyCode,
+};
 
 #[cfg(feature = "debug_overlay")]
-use crate::egui::DebugOverlay;
+use crate::scene::egui::DebugOverlay;
 use crate::{
     SharedGameState,
     render::{
@@ -19,7 +22,7 @@ use crate::{
             instance::{Instance, RawInstance},
             vertex::Vertex,
         },
-        renderer::drawer::FirstPassDrawer,
+        renderer::drawer::{Drawer, borrow_renderer},
     },
     scene::chunk::LogicChunk,
     types::{F32x3, Rotation},
@@ -38,6 +41,9 @@ use self::{
 pub mod camera;
 pub mod chunk;
 pub mod figure;
+
+#[cfg(feature = "debug_overlay")]
+pub mod egui;
 
 // FIX: Make implement PlayState to handle events
 /// Represents a world scene state
@@ -64,7 +70,7 @@ pub struct Scene {
     force_cursor_grub: bool,
 
     #[cfg(feature = "debug_overlay")]
-    pub show_overlay: bool,
+    pub overlay: DebugOverlay,
 }
 
 impl Scene {
@@ -121,7 +127,7 @@ impl Scene {
             force_cursor_grub: true,
 
             #[cfg(feature = "debug_overlay")]
-            show_overlay: false,
+            overlay: DebugOverlay::new(window.inner.clone()),
         }
     }
 
@@ -130,30 +136,29 @@ impl Scene {
         self.camera_controller.reset();
     }
 
-    // FIX: Make `Settings` to pass overlay toggles
-    // TODO: Decouple ticking and drawing into separate threads
-    /// Update scene state. Return `false` if should close the game
-    pub fn tick(
-        &mut self,
-        window: &mut Window,
-        game: &SharedGameState,
-        #[cfg(feature = "debug_overlay")] overlay: &mut DebugOverlay,
-        events: Vec<Event>,
-    ) -> bool {
-        span!(_guard, "tick", "Scene::tick");
+    /// Forwards [`WindowEvent`] to an overlay. NO-OP if debug overlay is not compiled.
+    #[inline(always)]
+    pub fn forward_window_event(&mut self, _event: &WindowEvent, _cursor_grabbed: bool) -> bool {
+        #[cfg(feature = "debug_overlay")]
+        if self.overlay.show {
+            self.overlay.handle_event(_event, _cursor_grabbed)
+        } else {
+            false
+        }
+        #[cfg(not(feature = "debug_overlay"))]
+        return false;
+    }
 
-        let mut exit = false;
-
-        // Handle events
-        events.into_iter().for_each(|event| match event {
-            Event::Close => exit = true,
+    /// Processes [`Event`]. Returns `true` if game should quit
+    pub fn handle_event(&mut self, event: Event) -> bool {
+        match event {
             Event::Resize(size) => self.camera.aspect = size.x as f32 / size.y as f32,
             // FIX: Abnormal touchpad sensitivity
             Event::MouseMove(delta, true) => self.camera.rotate(delta),
             Event::Zoom(delta, true) => self.camera.zoom(delta),
-            Event::Input(Input::Key(key), state, modifiers) => {
+            Event::Key(Input::Key(key), state, modifiers) => {
                 match key {
-                    KeyCode::Escape => exit = true,
+                    KeyCode::Escape => return true,
                     KeyCode::KeyP if matches!(state, ElementState::Released) => {
                         self.toggle_cursor_grub()
                     }
@@ -162,11 +167,11 @@ impl Scene {
                         if matches!(state, ElementState::Released)
                             && matches!(modifiers.lshift_state(), ModifiersKeyState::Pressed) =>
                     {
-                        overlay.toggle_top_bar();
+                        self.overlay.toggle_top_bar();
                     }
                     #[cfg(feature = "debug_overlay")]
                     KeyCode::F3 if matches!(state, ElementState::Released) => {
-                        self.show_overlay = !self.show_overlay
+                        self.overlay.show = !self.overlay.show
                     }
                     _ => {}
                 }
@@ -177,7 +182,15 @@ impl Scene {
             }
             Event::Focused(focused) => self.force_cursor_grub = focused,
             _ => {}
-        });
+        }
+
+        false
+    }
+
+    // TODO: Decouple ticking and drawing into separate threads
+    /// Update scene state.
+    pub fn tick(&mut self, window: &mut Window, game: &SharedGameState) {
+        span!(_guard, "tick", "Scene::tick");
 
         // Update camera
         let tick_dur = game.clock.duration();
@@ -202,28 +215,53 @@ impl Scene {
         }
 
         window.grab_cursor(self.force_cursor_grub);
-
-        exit
     }
 
     /// Draw in-game objects
-    pub fn draw<'a>(&'a self, mut drawer: FirstPassDrawer<'a>) {
-        span!(_guard, "draw", "Scene::draw");
+    pub fn draw(&mut self, game: &mut SharedGameState, window: &mut Window) {
+        let renderer = window.renderer_mut();
+        let (surface, encoder) = match renderer.start_frame() {
+            Ok(Some(ret)) => ret,
+            // Skip frame
+            Ok(None) => return,
+            Err(err) => panic!("Unrecoverable render error when starting a new frame: {err:#?}"),
+        };
+        let info = &renderer.info;
+        let borrow = borrow_renderer!(renderer);
+        let mut drawer = Drawer::new(borrow, encoder, surface, &self.globals_bind_group);
 
-        // Draw "terrain"
         {
-            // Test pyramid
-            drawer.draw_pyramid(&self.pyramid_vertices, &self.pyramid_indices);
+            prof!(_guard, "Render::FirstPass");
+            let mut pass = drawer.first_pass();
+            // Draw "terrain"
+            {
+                // Test pyramid
+                pass.draw_pyramid(&self.pyramid_vertices, &self.pyramid_indices);
 
-            let mut drawer = drawer.terrain_drawer();
+                let mut drawer = pass.terrain_drawer();
 
-            self.chunk_manager
-                .terrain
-                .values()
-                .for_each(|chunk| drawer.draw(chunk));
+                // Draw chunks
+                self.chunk_manager
+                    .terrain
+                    .values()
+                    .for_each(|chunk| drawer.draw(chunk));
+            }
+
+            // Draw figures
+            pass.draw_figure(&self.voxel, &self.voxel_instance_buffer);
         }
 
-        // Draw figures
-        drawer.draw_figure(&self.voxel, &self.voxel_instance_buffer);
+        #[cfg(feature = "debug_overlay")]
+        if self.overlay.show {
+            use crate::scene::egui::DebugPayload;
+
+            prof!(_guard, "Render::DebugOverlayPass");
+            drawer.draw_overlay(self.overlay.draw(DebugPayload {
+                game,
+                camera: &mut self.camera,
+                chunk_manager: &mut self.chunk_manager,
+                renderer: info,
+            }));
+        }
     }
 }

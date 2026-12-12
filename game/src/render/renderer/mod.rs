@@ -5,10 +5,10 @@ use common_log::span;
 use tokio::runtime::Runtime;
 use tracing::{error, info, warn};
 use wgpu::{
-    CommandEncoderDescriptor, CompositeAlphaMode, CurrentSurfaceTexture, Device, DeviceDescriptor,
-    ExperimentalFeatures, Features, Instance, InstanceDescriptor, MemoryHints, PowerPreference,
-    PresentMode, Queue, RequestAdapterOptions, Surface, SurfaceColorSpace, SurfaceConfiguration,
-    SurfaceTarget, TextureUsages, Trace,
+    CommandEncoder, CommandEncoderDescriptor, CompositeAlphaMode, CurrentSurfaceTexture, Device,
+    DeviceDescriptor, ExperimentalFeatures, Features, Instance, InstanceDescriptor, MemoryHints,
+    PowerPreference, PresentMode, Queue, RequestAdapterOptions, Surface, SurfaceColorSpace,
+    SurfaceConfiguration, SurfaceTarget, SurfaceTexture, TextureUsages, Trace,
 };
 use wgpu_profiler::{GpuProfiler, GpuProfilerSettings, GpuTimerQueryResult};
 use winit::dpi::PhysicalSize;
@@ -21,11 +21,10 @@ use crate::{
 use super::{
     buffer::{Bufferable, Consts, DynamicBuffer},
     error::RenderError,
-    pipelines::GlobalsBindGroup,
     shader::ShaderModules,
 };
 
-use {drawer::Drawer, pipelines::Pipelines};
+use pipelines::Pipelines;
 
 pub mod binding;
 pub mod drawer;
@@ -47,25 +46,20 @@ pub struct Renderer {
     vsync: bool,
     resolution: U32x2,
     is_minimized: bool,
-    // Whether GPU timings are supported or not
-    pub timings: bool,
 
     // Textures
-    depth_texture: Texture,
+    pub depth_texture: Texture,
 
     _shaders: ShaderModules,
     layouts: Layouts,
     // TODO: With a large number of pipelines, make (re)creation async
-    pipelines: Pipelines,
+    pub pipelines: Pipelines,
 
-    profiler: GpuProfiler,
-    profiler_history: Vec<GpuTimerQueryResult>,
+    pub profiler: GpuProfiler,
+    pub info: RendererInfo,
 
     #[cfg(feature = "debug_overlay")]
-    egui: egui_wgpu::Renderer,
-
-    /// Backend API. Used for debug purposes
-    graphics_backend: String,
+    pub egui: egui_wgpu::Renderer,
 }
 
 impl Renderer {
@@ -91,17 +85,15 @@ impl Renderer {
             apply_limit_buckets: false,
         }))?;
 
-        let info = adapter.get_info();
+        let adapter_info = adapter.get_info();
         info!(
-            ?info.name,
-            ?info.vendor,
-            ?info.backend,
-            ?info.device,
-            ?info.device_type,
+            ?adapter_info.name,
+            ?adapter_info.vendor,
+            ?adapter_info.backend,
+            ?adapter_info.device,
+            ?adapter_info.device_type,
             "Selected graphic device"
         );
-        let graphics_backend = format!("{:?}", &info.backend);
-
         // device: connection to graphic device
         // queue: commands buffer
         let (device, queue) = runtime.block_on(adapter.request_device(&DeviceDescriptor {
@@ -117,12 +109,15 @@ impl Renderer {
         }))?;
 
         // Making timings optional resolves issue with Apple GPUs on MacOS
-        let timings = device
-            .features()
-            .contains(GpuProfiler::ALL_WGPU_TIMER_FEATURES);
+        let info = RendererInfo::new(
+            device
+                .features()
+                .contains(GpuProfiler::ALL_WGPU_TIMER_FEATURES),
+            format!("{:?}", &adapter_info.backend),
+        );
         device.on_uncaptured_error(Arc::new(move |err| {
             error!("{err}");
-            panic!("wgpu fatal error:\n{:?}\n{:?}", err, info);
+            panic!("wgpu fatal error:\n{:?}\n{:?}", err, adapter_info);
         }));
 
         let caps = surface.get_capabilities(&adapter);
@@ -165,7 +160,7 @@ impl Renderer {
         let profiler = GpuProfiler::new(
             &device,
             GpuProfilerSettings {
-                enable_timer_queries: timings,
+                enable_timer_queries: info.timings,
                 // TODO: Bind to a new debugging feature to disable all debugging
                 enable_debug_groups: true,
                 max_num_pending_frames: 4,
@@ -193,7 +188,6 @@ impl Renderer {
             vsync: true,
             resolution: U32x2::new(size.width, size.height),
             is_minimized: false,
-            timings,
 
             depth_texture,
 
@@ -202,18 +196,11 @@ impl Renderer {
             pipelines,
 
             profiler,
-            profiler_history: Vec::new(),
+            info,
 
             #[cfg(feature = "debug_overlay")]
             egui,
-
-            graphics_backend,
         })
-    }
-
-    /// Get graphic backend API being used
-    pub fn graphics_backend(&self) -> &str {
-        &self.graphics_backend
     }
 
     /// Get current renderer resolution
@@ -285,13 +272,12 @@ impl Renderer {
         }
     }
 
-    /// Start frame rendering and create `Drawer`
+    /// Create a new frame and an encoder
     /// If there is an intermittent issue with the surface
     /// then Ok(None) will be returned
     pub fn start_frame<'a>(
         &'a mut self,
-        globals: &'a GlobalsBindGroup,
-    ) -> Result<Option<Drawer<'a>>, RenderError> {
+    ) -> Result<Option<(SurfaceTexture, CommandEncoder)>, RenderError> {
         span!(_guard, "start_frame", "Renderer::start_frame");
 
         if self.is_minimized {
@@ -304,15 +290,8 @@ impl Renderer {
             .profiler
             .process_finished_frame(self.queue.get_timestamp_period())
         {
-            self.profiler_history = profile_results;
+            self.info.profiler_history = profile_results;
         }
-
-        // Used to send series of operations to GPU
-        let encoder = self
-            .device
-            .create_command_encoder(&CommandEncoderDescriptor {
-                label: Some("FirstPassEncoder"),
-            });
 
         // The current frame texture to draw
         let texture = match self.surface.get_current_texture() {
@@ -339,7 +318,33 @@ impl Renderer {
             }
         };
 
-        Ok(Some(Drawer::new(self, encoder, texture, globals)))
+        // Used to send series of operations to GPU
+        let encoder = self
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor {
+                label: Some("FirstPassEncoder"),
+            });
+
+        Ok(Some((texture, encoder)))
+    }
+}
+
+pub struct RendererInfo {
+    /// Whether GPU timings are supported or not
+    pub timings: bool,
+    /// Backend API. Used for debug purposes
+    pub graphics_backend: String,
+
+    profiler_history: Vec<GpuTimerQueryResult>,
+}
+
+impl RendererInfo {
+    pub fn new(timings: bool, graphics_backend: String) -> Self {
+        Self {
+            timings,
+            graphics_backend,
+            profiler_history: Vec::new(),
+        }
     }
 
     pub fn timings(&self) -> Vec<ProfileResult<'_>> {

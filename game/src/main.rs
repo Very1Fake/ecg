@@ -8,9 +8,10 @@ use ecg_game::{
     bootstrap::bootstrap,
     consts::{ASYNC_THREADS, BLOCKING_THREADS},
     error::AppError,
+    types::EventLoop,
     utils::VERSION,
 };
-use winit::event_loop::{ControlFlow, EventLoop};
+use winit::event_loop::ControlFlow;
 
 #[cfg_attr(feature = "tracy-memory", global_allocator)]
 #[cfg(feature = "tracy-memory")]
@@ -28,14 +29,17 @@ fn main() -> Result<(), AppError> {
 
     info!("Starting game instance. ECG v{VERSION}");
 
-    let event_loop = EventLoop::new().expect("Failed to create event loop");
+    let event_loop = EventLoop::with_user_event()
+        .build()
+        .expect("Failed to create event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
+    let proxy = event_loop.create_proxy();
     let runtime = Builder::new_multi_thread()
         .worker_threads(ASYNC_THREADS)
         .max_blocking_threads(*BLOCKING_THREADS)
         .build()
         .unwrap();
-    let mut game = Game::new(runtime);
+    let mut game = Game::new(runtime, proxy);
 
     debug!("Game starts");
     event_loop.run_app(&mut game)?;

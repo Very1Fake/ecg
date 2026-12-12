@@ -1,22 +1,22 @@
 use std::sync::Arc;
 
+use common_log::span;
 use tokio::runtime::Runtime;
-use tracing::error;
+use tracing::{debug, error};
 use wgpu::SurfaceTarget;
 use winit::{
     dpi::{LogicalSize, PhysicalSize},
     event::Modifiers,
     event_loop::ActiveEventLoop,
-    window::{CursorGrabMode, Window as WinitWindow, WindowAttributes},
+    window::{CursorGrabMode, Fullscreen, Window as WinitWindow, WindowAttributes},
 };
 
 use crate::{
     consts::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH},
     render::{error::RenderError, renderer::Renderer},
+    types::U32x2,
     utils::VERSION,
 };
-
-use event::Event;
 
 pub mod event;
 
@@ -31,12 +31,7 @@ pub struct Window {
     pub focused: bool,
     cursor_grabbed: bool,
 
-    events: Vec<Event>,
     modifiers: Modifiers,
-
-    // Deduplicated events
-    resized: bool,
-    toggle_fullscreen: bool,
 }
 
 impl Window {
@@ -73,10 +68,7 @@ impl Window {
             cursor_grabbed: false,
             fullscreen: false,
             focused: false,
-            events: Vec::new(),
             modifiers: Default::default(),
-            resized: false,
-            toggle_fullscreen: false,
         })
     }
 
@@ -108,5 +100,54 @@ impl Window {
         }
 
         self.inner.set_cursor_visible(!grab);
+    }
+
+    /// Resizes renderer surface. Returns new window size
+    pub fn resize(&mut self) -> U32x2 {
+        let size = {
+            let PhysicalSize { width, height } = self.inner.inner_size();
+            U32x2::new(width, height)
+        };
+
+        self.renderer.on_resize(size);
+        size
+    }
+
+    /// Switches window fullscreen mode.
+    pub fn fullscreen(&mut self) {
+        span!(_guard, "fullscreen", "Window::fullscreen");
+
+        match self.inner.fullscreen() {
+            Some(_) => {
+                debug!("Switching to windowed mode");
+                self.inner.set_fullscreen(None)
+            }
+            None => {
+                // Available fullscreen modes for primary monitor
+                let mut modes = self
+                    .inner
+                    .primary_monitor()
+                    .expect("Can't identify primary monitor")
+                    .video_modes()
+                    .collect::<Vec<_>>();
+
+                // Sort modes by size
+                modes.sort_by_cached_key(|mode| {
+                    let size = mode.size();
+                    size.height * size.width
+                });
+
+                let mode = modes.first().expect("Proper fullscreen mode not found");
+
+                debug!(
+                    size = ?mode.size(),
+                    bit_depth = mode.bit_depth(),
+                    refresh_rate_millihertz = mode.refresh_rate_millihertz(),
+                    "Switching to exclusive fullscreen mode"
+                );
+                self.inner
+                    .set_fullscreen(Some(Fullscreen::Exclusive(mode.clone())));
+            }
+        }
     }
 }

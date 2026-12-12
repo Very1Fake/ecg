@@ -18,9 +18,9 @@ use winit::{
 
 use crate::{
     SharedGameState,
-    render::renderer::Renderer,
+    event::InternalEvent,
+    render::renderer::RendererInfo,
     scene::{
-        Scene,
         camera::{Camera, CameraMode},
         chunk::ChunkManager,
     },
@@ -33,6 +33,7 @@ pub struct DebugOverlay {
     window: Arc<WinitWindow>,
     ui: State,
 
+    pub show: bool,
     state: DebugOverlayState,
 }
 
@@ -54,6 +55,7 @@ impl DebugOverlay {
         Self {
             window,
             ui,
+            show: false,
             state: DebugOverlayState::new(),
         }
     }
@@ -65,7 +67,6 @@ impl DebugOverlay {
                 self.ui.on_window_event(&self.window, event).consumed
             }
             WindowEvent::KeyboardInput { .. }
-            | WindowEvent::KeyboardInput { .. }
             | WindowEvent::ModifiersChanged(_)
             | WindowEvent::CursorMoved { .. }
             | WindowEvent::CursorEntered { .. }
@@ -116,8 +117,9 @@ impl DebugOverlay {
 
 pub struct DebugPayload<'a> {
     pub game: &'a mut SharedGameState,
-    pub scene: &'a mut Scene,
-    pub renderer: &'a mut Renderer,
+    pub camera: &'a mut Camera,
+    pub chunk_manager: &'a mut ChunkManager,
+    pub renderer: &'a RendererInfo,
 }
 
 pub struct OverlayOutput {
@@ -172,15 +174,9 @@ impl DebugOverlayState {
     /// Draws UI for EGUI overlay
     pub fn draw<'a>(&mut self, payload: &'a mut DebugPayload) -> impl FnMut(&mut Ui) {
         let DebugPayload {
-            game: SharedGameState {
-                settings, clock, ..
-            },
-            scene:
-                Scene {
-                    camera,
-                    chunk_manager,
-                    ..
-                },
+            game,
+            camera,
+            chunk_manager,
             renderer,
         } = payload;
 
@@ -222,8 +218,8 @@ impl DebugOverlayState {
                         ui.separator();
                         ui.label(format!(
                             "FPS: {:.1} ({}ms)",
-                            clock.stats().avg_tps,
-                            clock.stats().avg_tick_dur.as_millis(),
+                            game.clock.stats().avg_tps,
+                            game.clock.stats().avg_tick_dur.as_millis(),
                         ));
                     })
                 });
@@ -233,7 +229,7 @@ impl DebugOverlayState {
                 .open(&mut self.gpu_stats_opened)
                 .resizable(false)
                 .show(ui, |ui| {
-                    ui.label(format!("wgpu Backend: {}", renderer.graphics_backend()));
+                    ui.label(format!("wgpu Backend: {}", renderer.graphics_backend));
                     if renderer.timings {
                         ui.collapsing("Timings", |ui| {
                             renderer.timings().iter().for_each(|timing| {
@@ -302,9 +298,11 @@ impl DebugOverlayState {
                             self.graphics_tweaks = GraphicsTweaks::new();
                         }
                         if ui.button("Apply").clicked() {
-                            renderer.set_vsync(self.graphics_tweaks.vsync);
-                            settings.fps = self.graphics_tweaks.fps;
-                            settings.background_fps = self.graphics_tweaks.background_fps;
+                            game.settings.fps = self.graphics_tweaks.fps;
+                            game.settings.background_fps = self.graphics_tweaks.background_fps;
+                            let _ = game
+                                .proxy
+                                .send_event(InternalEvent::Vsync(self.graphics_tweaks.vsync));
                         }
                     });
                 });

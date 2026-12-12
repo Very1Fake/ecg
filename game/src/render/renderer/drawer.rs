@@ -9,33 +9,50 @@ use wgpu::{
 };
 use wgpu_profiler::{GpuProfiler, OwningScope, Scope};
 
-#[cfg(feature = "debug_overlay")]
-use crate::egui::OverlayOutput;
 use crate::render::buffer::{Buffer, DynamicBuffer};
 use crate::render::pipelines::GlobalsBindGroup;
+#[cfg(feature = "debug_overlay")]
+use crate::scene::egui::OverlayOutput;
 
 use crate::render::primitives::instance::RawInstance;
 use crate::render::texture::Texture;
 use crate::render::{model::Model, primitives::vertex::Vertex};
 use crate::scene::chunk::TerrainChunk;
 
-use super::Renderer;
 use super::pipelines::Pipelines;
 
 #[cfg(feature = "debug_overlay")]
 use egui_wgpu::ScreenDescriptor;
 
-struct RendererBorrow<'frame> {
-    device: &'frame Device,
-    queue: &'frame Queue,
-    pipelines: &'frame Pipelines,
-    depth_texture: &'frame Texture,
-    profiler: &'frame mut GpuProfiler,
+pub struct RendererBorrow<'frame> {
+    pub device: &'frame Device,
+    pub queue: &'frame Queue,
+    pub pipelines: &'frame Pipelines,
+    pub depth_texture: &'frame Texture,
+    pub profiler: &'frame mut GpuProfiler,
     #[cfg(feature = "debug_overlay")]
-    egui: &'frame mut egui_wgpu::Renderer,
+    pub egui: &'frame mut egui_wgpu::Renderer,
     #[cfg(feature = "debug_overlay")]
-    config: &'frame SurfaceConfiguration,
+    pub config: &'frame SurfaceConfiguration,
 }
+
+macro_rules! borrow_renderer {
+    ($renderer:expr) => {
+        crate::render::renderer::drawer::RendererBorrow {
+            device: &$renderer.device,
+            queue: &$renderer.queue,
+            pipelines: &$renderer.pipelines,
+            depth_texture: &$renderer.depth_texture,
+            profiler: &mut $renderer.profiler,
+            #[cfg(feature = "debug_overlay")]
+            egui: &mut $renderer.egui,
+            #[cfg(feature = "debug_overlay")]
+            config: &$renderer.config,
+        }
+    };
+}
+
+pub(crate) use borrow_renderer;
 
 /// Used to draw on current frame.
 ///
@@ -50,29 +67,19 @@ pub struct Drawer<'frame> {
 
 impl<'frame> Drawer<'frame> {
     pub fn new(
-        renderer: &'frame mut Renderer,
+        renderer: RendererBorrow<'frame>,
         encoder: CommandEncoder,
-        output_texture: SurfaceTexture,
+        surface: SurfaceTexture,
         globals: &'frame GlobalsBindGroup,
     ) -> Self {
-        let output_view = output_texture
+        let output_view = surface
             .texture
             .create_view(&TextureViewDescriptor::default());
 
         Self {
             encoder: Some(encoder),
-            renderer: RendererBorrow {
-                device: &renderer.device,
-                queue: &renderer.queue,
-                pipelines: &renderer.pipelines,
-                depth_texture: &renderer.depth_texture,
-                profiler: &mut renderer.profiler,
-                #[cfg(feature = "debug_overlay")]
-                egui: &mut renderer.egui,
-                #[cfg(feature = "debug_overlay")]
-                config: &renderer.config,
-            },
-            output_texture: Some(output_texture),
+            renderer,
+            output_texture: Some(surface),
             output_view,
             globals,
         }
@@ -137,7 +144,7 @@ impl<'frame> Drawer<'frame> {
             pixels_per_point,
         }: OverlayOutput,
     ) {
-        common_log::span!(_guard, "DrawOverlay", "Draw::Overlay");
+        common_log::prof!(_guard, "Drawer::draw_overlay");
         // Finalize frame
         // FIX: Fixes cursor flickering, but cursor icons won't change
         let encoder = self.encoder.as_mut().unwrap();

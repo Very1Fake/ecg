@@ -1,4 +1,9 @@
-// Low-level types
+use crate::event::InternalEvent;
+
+// Aliases types
+
+pub type EventLoop = winit::event_loop::EventLoop<InternalEvent>;
+pub type EventLoopProxy = winit::event_loop::EventLoopProxy<InternalEvent>;
 
 pub type ProfileResult<'a> = (u8, &'a str, f64);
 

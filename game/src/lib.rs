@@ -10,9 +10,8 @@ use winit::{
 
 pub mod bootstrap;
 pub mod consts;
-#[cfg(feature = "debug_overlay")]
-pub mod egui;
 pub mod error;
+pub mod event;
 pub mod render;
 pub mod scene;
 pub mod settings;
@@ -20,10 +19,9 @@ pub mod types;
 pub mod utils;
 pub mod window;
 
-#[cfg(feature = "debug_overlay")]
-use crate::egui::DebugOverlay;
-
-use crate::{scene::Scene, settings::Settings, window::Window};
+use crate::{
+    event::InternalEvent, scene::Scene, settings::Settings, types::EventLoopProxy, window::Window,
+};
 
 // TODO: Add Scene manager
 // TODO: Split Game into logic parts: Client and Server with a shared interface
@@ -36,6 +34,8 @@ pub struct SharedGameState {
     pub runtime: Runtime,
     pub settings: Settings,
     pub clock: Clock,
+    /// Event loop proxy to send [`InternalEvent`]
+    pub proxy: EventLoopProxy,
 }
 
 /// Game instance
@@ -47,15 +47,14 @@ pub struct Game {
     // TODO: PlayStates
     pub scene: Option<Scene>,
 
+    /// Profiler span for measuring event processing.
+    ///
+    /// Stored here to survive multiple `*_event()` calls. Dropped when frame requests.
     event_span: Option<ProfSpan>,
-
-    // Debug UI
-    #[cfg(feature = "debug_overlay")]
-    pub overlay: Option<DebugOverlay>,
 }
 
 impl Game {
-    pub fn new(runtime: Runtime) -> Self {
+    pub fn new(runtime: Runtime, proxy: EventLoopProxy) -> Self {
         // Logging span
         span!(_guard, "GameInit");
 
@@ -70,81 +69,33 @@ impl Game {
                 settings,
                 runtime,
                 clock,
+                proxy,
             },
             scene: None,
             event_span: None,
-            #[cfg(feature = "debug_overlay")]
-            overlay: None,
         }
     }
 
     // TODO: Decouple event processing from draw calls
-    pub fn tick(&mut self, event_loop: &ActiveEventLoop) {
-        span!(_guard, "Tick");
-        let exit;
+    pub fn tick(&mut self) {
+        prof!("Game::tick");
 
         let (Some(window), Some(scene)) = (&mut self.window, &mut self.scene) else {
             return;
         };
 
-        #[cfg(feature = "debug_overlay")]
-        let Some(overlay) = &mut self.overlay else {
-            return;
-        };
-
-        // Fetch occurred events
-        let events = window.fetch_events();
-
         // Update game state
-        {
-            span!(_guard, "StateTick");
-            exit = scene.tick(
-                window,
-                &self.state,
-                #[cfg(feature = "debug_overlay")]
-                overlay,
-                events,
-            );
-        }
-
-        // FIX: Move to draw scope
-        #[cfg(feature = "debug_overlay")]
-        let overlay_output = scene.show_overlay.then(|| {
-            overlay.draw(crate::egui::DebugPayload {
-                game: &mut self.state,
-                scene,
-                renderer: window.renderer_mut(),
-            })
-        });
-
-        if exit {
-            event_loop.exit();
-        }
+        scene.tick(window, &self.state);
 
         // Render
         {
-            span!(_guard, "Render");
-
-            if let Some(mut drawer) = window
-                .renderer_mut()
-                .start_frame(&scene.globals_bind_group)
-                .expect("Unrecoverable render error when starting a new frame")
-            {
-                // FIX: tracy
-                prof!(guard, "Render::FirstPass");
-                scene.draw(drawer.first_pass());
-                drop(guard);
-
-                #[cfg(feature = "debug_overlay")]
-                if let Some(output) = overlay_output {
-                    drawer.draw_overlay(output);
-                }
-            }
+            prof!("Render");
+            scene.draw(&mut self.state, window);
         }
 
-        // Wait for next frame
-        if !exit {
-            span!(_guard, "Sleep");
+        {
+            // Wait for next frame
+            prof!("Sleep");
             let max_fps = self.state.settings.fps;
 
             // Lower target frame time when the game window is not focused
@@ -166,7 +117,7 @@ impl Game {
     }
 }
 
-impl ApplicationHandler for Game {
+impl ApplicationHandler<InternalEvent> for Game {
     /// Used only to create a window
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
@@ -182,21 +133,11 @@ impl ApplicationHandler for Game {
             }
         };
 
-        #[cfg(feature = "debug_overlay")]
-        {
-            self.overlay = Some(DebugOverlay::new(window.inner.clone()));
-        }
-
         self.scene = Some(Scene::new(&mut window));
         self.window = Some(window);
     }
 
     fn suspended(&mut self, _: &ActiveEventLoop) {
-        #[cfg(feature = "debug_overlay")]
-        {
-            self.overlay = None;
-        }
-
         self.scene = None;
         self.window = None;
     }
@@ -212,10 +153,13 @@ impl ApplicationHandler for Game {
         _: winit::event::DeviceId,
         event: winit::event::DeviceEvent,
     ) {
+        span!(_guard, "DeviceEvent");
         // Ignore device events if window is not initialized
-        if let Some(window) = &mut self.window {
-            span!(_guard, "DeviceEvent");
-            window.handle_device_event(event);
+        if let Some(window) = &mut self.window
+            && let Some(event) = window.handle_device_event(event)
+            && let Some(scene) = &mut self.scene
+        {
+            scene.handle_event(event);
         }
     }
 
@@ -229,27 +173,41 @@ impl ApplicationHandler for Game {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::RedrawRequested => {
                 self.event_span.take();
-                self.tick(event_loop);
+                self.tick();
                 #[cfg(feature = "tracy")]
                 tracy_client::frame_mark();
             }
             event => {
+                span!(_guard, "WindowEvent");
+
                 // SAFETY: window is always Some on `window_event()` call
                 let window = self.window.as_mut().unwrap();
+                // SAFETY: scene is always Some if window is created
+                let scene = self.scene.as_mut().unwrap();
 
                 #[cfg(feature = "debug_overlay")]
-                if let Some(scene) = &self.scene
-                    && let Some(overlay) = &mut self.overlay
-                {
-                    // Let debug UI handle occurred event, if cursor detached from camera
-                    if scene.show_overlay && overlay.handle_event(&event, window.cursor_grabbed()) {
-                        return;
-                    }
+                if scene.forward_window_event(&event, window.cursor_grabbed()) {
+                    return;
                 }
 
-                span!(_guard, "WindowEvent");
-                window.handle_window_event(event)
+                // Ignore window events if window is not initialized
+                if let Some(e) = window.handle_window_event(&event) {
+                    if scene.handle_event(e) {
+                        event_loop.exit();
+                    }
+                }
             }
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: InternalEvent) {
+        match event {
+            InternalEvent::Vsync(enable) => {
+                if let Some(window) = &mut self.window {
+                    window.renderer_mut().set_vsync(enable);
+                }
+            }
+            InternalEvent::Close => event_loop.exit(),
         }
     }
 }
