@@ -48,6 +48,7 @@ pub struct Camera {
     pub f_fov: Rad,
 
     // Settings
+    pub speed: f32,
     /// Interpolate camera position
     pub smooth_position: bool,
     /// Interpolate camera rotation
@@ -66,6 +67,8 @@ impl Camera {
     pub const MIN_THIRD_PERSON_DISTANCE: f32 = 2.5;
     pub const MIN_FOV: f32 = FRAC_PI_4;
     pub const MAX_FOV: f32 = 2.356194;
+    pub const MIN_SPEED: f32 = 1.0;
+    pub const MAX_SPEED: f32 = 500.0;
     pub const MIN_Z_NEAR: f32 = 0.01;
     pub const MAX_Z_NEAR: f32 = 16.0;
     pub const MIN_Z_FAR: f32 = 32.0;
@@ -76,6 +79,7 @@ impl Camera {
     pub const DEFAULT_ORIENTATION: F32x2 = F32x2::new(-FRAC_PI_2, 0.08333);
     pub const DEFAULT_DISTANCE: f32 = 2.5;
     pub const DEFAULT_FOV: f32 = 90.0;
+    pub const DEFAULT_SPEED: f32 = 25.0;
     pub const Z_NEAR: f32 = 0.1;
     pub const Z_FAR: f32 = 512.0;
 
@@ -99,7 +103,8 @@ impl Camera {
             f_rot: Self::DEFAULT_ORIENTATION,
             f_dist: dist,
             f_fov: Self::DEFAULT_FOV.to_radians(),
-            smooth_position: true,
+            speed: Self::DEFAULT_SPEED,
+            smooth_position: false,
             smooth_rotation: false,
         }
     }
@@ -240,11 +245,10 @@ pub struct CameraController {
     right: f32,
     up: f32,
     down: f32,
+
 }
 
 impl CameraController {
-    const SPEED: f32 = 25.0;
-
     /// Resets camera controller inputs
     pub fn reset(&mut self) {
         self.forward = 0.0;
@@ -287,7 +291,7 @@ impl CameraController {
         prof!(_guard, "Camera::move_camera");
 
         let dur = duration.as_secs_f32();
-        let move_modifier = Self::SPEED * dur;
+        let move_modifier = camera.speed * dur;
 
         // Common calculations
         let forward = camera.forward_xy();

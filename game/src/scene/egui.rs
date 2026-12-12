@@ -345,6 +345,17 @@ impl DebugOverlayState {
                                 ui.checkbox(&mut camera.smooth_rotation, "Smooth rotation");
                                 ui.end_row();
 
+                                ui.label("Speed");
+                                ui.add(
+                                    Slider::new(
+                                        &mut camera.speed,
+                                        Camera::MIN_SPEED..=Camera::MAX_SPEED,
+                                    )
+                                    .logarithmic(true)
+                                    .max_decimals(0),
+                                );
+                                ui.end_row();
+
                                 ui.label("FOV");
                                 ui.add(
                                     Slider::new(
